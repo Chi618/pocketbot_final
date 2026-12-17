@@ -10,3 +10,6 @@ field/*.jpg
 pocketbot/src/
 pocketbot/build/
 pocketbot/*.hex
+.DS_Store
+.DS_Store
+.DS_Store

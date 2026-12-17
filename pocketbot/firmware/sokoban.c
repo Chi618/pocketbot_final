@@ -40,13 +40,18 @@
                                   // 車身中間停在十字中心「前面」就調小、停在「後面」就調大
 #define ARRIVE_DEFAULT_MS 350     // 量不到黑直條時間時的預設值
 #define TURN_EXTRA_MS 0           // 轉彎偵測完再多轉多久（ms）；轉完明顯不到 90 度就加一點，例如 30
+#define ALIGN_ENABLE 1            // 轉彎後微調對線：1 = 開、0 = 關（關掉就跟原本一樣）
+#define ALIGN_SPEED 20            // 微調時的原地轉速；卡住不動就調大（22、25），左右晃個不停就調小
+#define ALIGN_PULSE_MS 12         // 每次微調轉多久（ms）；越小越細、越慢
+#define ALIGN_MAX_MS 500          // 最多微調多久，時間到就不管了直接走
+#define ALIGN_TOL 15              // 左右感測器讀值差在這個範圍內 = 已經對正
 #define TURN_DEBOUNCE_MS 20       // 轉彎時感測器黑／白要持續這麼久才算數（防抖）
 #define TURN_LEAVE_LEVEL 45       // 轉彎時中間感測器 < 這個 = 離開原本的線（兩條路之間實測 0~38；停的位置不同時可能降不到 30）
 #define TURN_FIND_LEVEL 60        // 轉彎時中間感測器 > 這個 = 碰到下一條線（spinlog 實測：路上 68~96、兩條路之間最多 38）
 #define LOST_MS 1500              // 直走時三顆都白超過這麼久 = 迷路了，停下來（紅燈），避免原地亂轉或衝出場地
 #define TURN_TIMEOUT_MS 4000      // 轉彎超過這麼久還沒對到線就放棄並停下（紅燈）
-#define PUSH_EXTRA_MS 600         // 推瓶蓋：到交叉點後再往前推多久，讓瓶蓋到下一個交叉點（要實測）
-#define BACKOFF_MS 600            // 推完後倒退多久，回到原本的交叉點（通常跟上面一樣）
+#define PUSH_EXTRA_MS 1000        // 推瓶蓋：到交叉點後再往前推多久
+#define BACKOFF_MS 1000           // 推完後倒退多久，回到原本的交叉點（通常跟上面一樣）
 #define IR_REPEAT_MS 300          // 等待時每隔多久廣播一次自己的進度
 #define WHITE_LEVEL 30            // 校正後讀值 < 這個 = 白
 #define GAP_CENTER_LEVEL 75       // 數空隙時：中間感測器 < 這個就算「變淺」（空隙太窄讀不到全白；drivelog 實測空隙上 36~63）
@@ -168,6 +173,8 @@ static void pollIR()
 //   中間感測器：先離開原本的路（降到 ~20），轉到新的路時升到 90 以上；兩條路之間最多只到 ~38
 //   右感測器：轉 90 度前會先出現兩個 45~55 的小凸起（壓到十字邊角），不能拿來判斷
 // 所以用中間感測器：離開線（< WHITE_LEVEL）→ 碰到下一條線（> TURN_FIND_LEVEL）= 轉了 90 度；180 度做兩次
+static void alignToLine();
+
 static void turnTo(uint8_t dir)
 {
 	uint8_t d = (dir - heading + 4) % 4, quarters, k, phase;
@@ -202,6 +209,34 @@ static void turnTo(uint8_t dir)
 	_delay_ms(TURN_EXTRA_MS);                                         // 補最後幾度（預設 0，實測再調）
 	stopMotors();
 	heading = dir;
+#if ALIGN_ENABLE
+	alignToLine();                                                    // 轉過頭／不夠時，把線拉回正中間
+#endif
+}
+
+// 轉彎後微調：比較左右兩顆感測器，往線的那一邊一點一點轉，直到中間在線上、左右差不多
+// （原本轉完直接走，轉過頭時線偏在一邊，循線又假設線在正中間 → 容易出軌）
+static void alignToLine()
+{
+	uint32_t t0;
+	int16_t e;
+	_delay_ms(60);                                                    // 先停穩，慣性消掉再量
+	t0 = clockMillis();
+	while(!aborted && !checkAbort() && clockMillis() - t0 < ALIGN_MAX_MS)
+	{
+		readCalibratedSensors();
+		e = (int16_t)sensors[2] - (int16_t)sensors[0];                // > 0：線偏右；< 0：線偏左
+		if(sensors[1] > TURN_FIND_LEVEL && abs(e) < ALIGN_TOL) break;  // 已經對正
+		if(sensors[0] < WHITE_LEVEL && sensors[1] < WHITE_LEVEL && sensors[2] < WHITE_LEVEL) break;  // 三顆都白：沒有線可以對，不要亂轉
+		ledClear(); ledSet(3, 30, 30, 0); ledRefresh();              // 除錯：黃燈 = 正在微調
+		if(e > 0) { motorLeft(ALIGN_SPEED);  motorRight(-ALIGN_SPEED); }   // 往右轉一點
+		else      { motorLeft(-ALIGN_SPEED); motorRight(ALIGN_SPEED); }    // 往左轉一點
+		_delay_ms(ALIGN_PULSE_MS);
+		stopMotors();
+		_delay_ms(20);                                                // 停一下再量，避免一路轉過頭
+	}
+	stopMotors();
+	ledClear(); ledRefresh();
 }
 
 // 沿線前進到下一個交叉點
